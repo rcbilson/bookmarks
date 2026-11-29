@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -28,12 +31,29 @@ func handler(db Db, fetcher Fetcher, port int, frontendPath string) {
 	// bundled assets and static resources
 	http.Handle("GET /assets/", http.FileServer(http.Dir(frontendPath)))
 	http.Handle("GET /static/", http.FileServer(http.Dir(frontendPath)))
-	// For other requests, serve up the frontend code
-	http.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, fmt.Sprintf("%s/index.html", frontendPath))
-	})
+	// Serve files from the frontend build (e.g. the service worker at
+	// /sw.js). Any other path is an in-app route, so serve index.html.
+	http.Handle("GET /", frontendHandler(frontendPath))
 	log.Println("server listening on port", port)
 	log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", port), nil))
+}
+
+func frontendHandler(frontendPath string) http.HandlerFunc {
+	fileServer := http.FileServer(http.Dir(frontendPath))
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			name := filepath.Join(frontendPath, filepath.FromSlash(path.Clean(r.URL.Path)))
+			if info, err := os.Stat(name); err == nil && !info.IsDir() {
+				if strings.HasSuffix(r.URL.Path, "/sw.js") {
+					// Let browsers pick up new service workers promptly.
+					w.Header().Set("Cache-Control", "no-cache")
+				}
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+		}
+		http.ServeFile(w, r, filepath.Join(frontendPath, "index.html"))
+	}
 }
 
 func logError(w http.ResponseWriter, msg string, code int) {
